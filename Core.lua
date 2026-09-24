@@ -280,13 +280,16 @@ local function ScanBags()
     AF.scanPending = false   -- Classify() sets this true if any item wasn't loaded yet
     local level = UnitLevel("player")
     local foods, foodsAll, drinks, drinksAll = {}, {}, {}, {}
-    local healPots, manaPots, bandages = {}, {}, {}
+    local healPots, manaPots, bandages, wellFed = {}, {}, {}, {}
 
     for bag = 0, LAST_BAG do
         local slots = C_Container.GetContainerNumSlots(bag)
         for slot = 1, slots do
-            local c = Classify(bag, slot)
-            if c and c.reqLevel <= level then
+            -- Classify everything, excluded items too: they stay out of the macro lists below, but
+            -- the Well Fed answer has to know they are in the bags (see PublishConsumables).
+            local c = Classify(bag, slot, true)
+            if c and c.reqLevel <= level and c.buff then wellFed[#wellFed + 1] = c end
+            if c and c.reqLevel <= level and not AF.db.blacklist[c.id] then
                 if c.kind == "food" then
                     if c.health > 0 then
                         foodsAll[#foodsAll + 1] = c
@@ -312,10 +315,12 @@ local function ScanBags()
 
     -- foodsAll/drinksAll include the buff food the filter keeps out of foods/drinks; they word the
     -- "nothing usable" message, feed the Well Fed exception, and rank everything for BagWarden.
+    -- wellFed is every Well Fed food and drink in the bags, excluded ones included.
     return {
         foods = foods, foodsAll = foodsAll,
         drinks = drinks, drinksAll = drinksAll,
         healPots = healPots, manaPots = manaPots, bandages = bandages,
+        wellFed = wellFed,
     }
 end
 
@@ -582,6 +587,27 @@ local function BuildTiers(lists, protect, foundScrolls, hasMana)
     return tiers
 end
 
+-- The best Well Fed food in the bags, as an itemID, or false when there is none. Food before
+-- drink (both grant the buff), and a usable one before an excluded one - but an excluded item
+-- still counts, because excluding something from a macro isn't the same as not owning it.
+local function PickWellFed(wellFed, blacklist)
+    local foodOk, foodNo, drinkOk, drinkNo = {}, {}, {}, {}
+    for _, c in ipairs(wellFed) do
+        local excluded = blacklist[c.id] ~= nil
+        if c.health > 0 then
+            local list = excluded and foodNo or foodOk
+            list[#list + 1] = c
+        end
+        if c.mana > 0 then
+            local list = excluded and drinkNo or drinkOk
+            list[#list + 1] = c
+        end
+    end
+    local best = Pick(foodOk, "health") or Pick(drinkOk, "mana")
+        or Pick(foodNo, "health") or Pick(drinkNo, "mana")
+    return best and best.id or false
+end
+
 local function BuffOnly(list)
     local out = {}
     for _, c in ipairs(list) do
@@ -593,11 +619,6 @@ end
 -- ---------------------------------------------------------------------------
 -- Macro writing
 -- ---------------------------------------------------------------------------
--- Updates an EXISTING macro's body (skips the call if unchanged). It never
--- creates a macro - macros cost a per-character slot, so the player makes the
--- ones they want from the welcome window or settings. Missing macros are skipped.
--- A body only AutoFeed writes: "#showtooltip", then /use lines with a plain item ID, or one of
--- our own /run print notes. Used to recognise our macros from before we recorded them.
 -- Everything the macros would say right now: one body per managed macro, what they point at (for
 -- BagWarden) and the picks. Pure on purpose - it writes nothing - so the self-test can build the
 -- same bodies and throw them away.
@@ -611,13 +632,21 @@ local function BuildPlan(db, lists, hasMana)
     -- Exception: while leveling without Well Fed, buff food wins (it's +5% XP). One buff item is
     -- enough, so buff drink is only picked when there's no buff food.
     local wantBuff = WantsWellFed()
-    local food = wantBuff and Pick(BuffOnly(lists.foodsAll), "health") or nil
+    -- What BuffWarden asks about: is there anything in the bags that grants Well Fed at all?
+    plan.buffFood = PickWellFed(lists.wellFed, db.blacklist)
+
+    -- What the food macro would eat for the buff: the same ranking, but from the macro lists, so
+    -- excluded items are out.
+    local buffFood = Pick(BuffOnly(lists.foodsAll), "health")
+    local buffDrink = Pick(BuffOnly(lists.drinksAll), "mana")
+
+    local food = wantBuff and buffFood or nil
     food = food or Pick(lists.foods, "health")
 
     local drink
     if db.includeDrink and hasMana then
         if wantBuff and not (food and food.buff) then
-            drink = Pick(BuffOnly(lists.drinksAll), "mana")
+            drink = buffDrink
         end
         drink = drink or Pick(lists.drinks, "mana")
     end
@@ -706,6 +735,8 @@ local function BuildPlan(db, lists, hasMana)
     return plan
 end
 
+-- A body only AutoFeed writes: "#showtooltip", then /use lines with a plain item ID, or one of
+-- our own /run print notes. Used to recognise our macros from before we recorded them.
 local function LooksLikeOurs(body)
     if not body or body == "" then return false end
     local lines, first = 0, true
@@ -744,6 +775,9 @@ local function OwnedMacro(name)
     return false
 end
 
+-- Updates an EXISTING macro's body (skips the call if unchanged). It never
+-- creates a macro - macros cost a per-character slot, so the player makes the
+-- ones they want from the welcome window or settings. Missing macros are skipped.
 function AF:WriteMacro(name, body)
     self.lastBody = self.lastBody or {}
     local idx = GetMacroIndexByName(name)
@@ -853,6 +887,7 @@ function AF:UpdateMacro()
     self.lastBandage = plan.picks.bandage
     if plan.scrollKnown then self.lastScroll = plan.picks.scroll end  -- else keep what we last knew
     self.protected = plan.protect
+    self.buffFood = plan.buffFood   -- an itemID, or false for "scanned, none in the bags"
     self.tiers = BuildTiers(lists, plan.protect, plan.foundScrolls, hasMana)
 
     -- Right after login (and sometimes after big bag changes) item data isn't
@@ -904,6 +939,20 @@ function AF:PublishConsumables()
             if not tiers then return nil end
             return tiers[tonumber(itemID) or itemID]
         end,
+        -- The best Well Fed food (or drink) in the bags, so BuffWarden can drop its Well Fed row
+        -- when there is nothing to eat for it. Three answers, and the difference matters:
+        --   itemID  the best one in the bags right now
+        --   false   we have scanned, and there is none
+        --   nil     no opinion yet, because the first scan hasn't run
+        -- nil means "don't know", never "there is none": hide the row only on an explicit false,
+        -- or it vanishes for the seconds before the first scan - or silently, if a scan never ran.
+        -- The answer is about what the bags hold, not about what AutoFeed would eat, so no setting
+        -- changes whether it is false - including the exclusion list, which only says "don't put
+        -- this in my macro", not "pretend I don't own it". An excluded item still counts; a usable
+        -- one is just preferred when the bags hold both.
+        BuffFood = function()
+            return AF.buffFood
+        end,
     })
 end
 
@@ -937,7 +986,11 @@ function AF:SelfTest()
         for _ in pairs(tiers) do ranked = ranked + 1 end
 
         local data = LIB and LIB.GetData and LIB.GetData("AutoFeedConsumables")
-        assert(data and data.Keep and data.Tier, "AutoFeedConsumables is not published")
+        assert(data and data.Keep and data.Tier and data.BuffFood,
+            "AutoFeedConsumables is not published")
+        local buffFood = data.BuffFood()
+        assert(buffFood == nil or buffFood == false or type(buffFood) == "number",
+            "BuffFood must be an itemID, false or nil")
         local items, kept = 0, 0
         for bag = 0, LAST_BAG do
             for slot = 1, C_Container.GetContainerNumSlots(bag) do
