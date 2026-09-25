@@ -640,6 +640,12 @@ local function BuildPlan(db, lists, hasMana)
     local buffFood = Pick(BuffOnly(lists.foodsAll), "health")
     local buffDrink = Pick(BuffOnly(lists.drinksAll), "mana")
 
+    -- The same food, but only when the player is actually willing to eat it: with the buff-food
+    -- filter on it is being saved for raids, and the only thing that overrides that is their own
+    -- Well Fed XP setting while leveling.
+    local eatable = (wantBuff or not db.filterBuffFood) and (buffFood or buffDrink) or nil
+    plan.eatableBuffFood = eatable and eatable.id or false
+
     local food = wantBuff and buffFood or nil
     food = food or Pick(lists.foods, "health")
 
@@ -888,6 +894,7 @@ function AF:UpdateMacro()
     if plan.scrollKnown then self.lastScroll = plan.picks.scroll end  -- else keep what we last knew
     self.protected = plan.protect
     self.buffFood = plan.buffFood   -- an itemID, or false for "scanned, none in the bags"
+    self.eatableBuffFood = plan.eatableBuffFood   -- the same, but only what they'd actually eat
     self.tiers = BuildTiers(lists, plan.protect, plan.foundScrolls, hasMana)
 
     -- Right after login (and sometimes after big bag changes) item data isn't
@@ -953,6 +960,15 @@ function AF:PublishConsumables()
         BuffFood = function()
             return AF.buffFood
         end,
+        -- The difference in one line: BuffFood is what the player OWNS, EatableBuffFood is what
+        -- they are willing to USE. Ask the first to decide whether a Well Fed row can be acted on
+        -- at all; ask this one before telling them to eat something. Same three answers, same rule
+        -- that nil means "don't know". This one respects their settings: with the buff-food filter
+        -- on, the food is being saved for raids, so the answer is false even though they own it -
+        -- unless their own Well Fed XP setting says to eat it while leveling.
+        EatableBuffFood = function()
+            return AF.eatableBuffFood
+        end,
     })
 end
 
@@ -986,11 +1002,14 @@ function AF:SelfTest()
         for _ in pairs(tiers) do ranked = ranked + 1 end
 
         local data = LIB and LIB.GetData and LIB.GetData("AutoFeedConsumables")
-        assert(data and data.Keep and data.Tier and data.BuffFood,
+        assert(data and data.Keep and data.Tier and data.BuffFood and data.EatableBuffFood,
             "AutoFeedConsumables is not published")
-        local buffFood = data.BuffFood()
-        assert(buffFood == nil or buffFood == false or type(buffFood) == "number",
-            "BuffFood must be an itemID, false or nil")
+        for name, answer in pairs({ BuffFood = data.BuffFood(), EatableBuffFood = data.EatableBuffFood() }) do
+            assert(answer == nil or answer == false or type(answer) == "number",
+                name .. " must be an itemID, false or nil")
+        end
+        assert(not (data.EatableBuffFood() and not data.BuffFood()),
+            "EatableBuffFood says yes while BuffFood says no")
         local items, kept = 0, 0
         for bag = 0, LAST_BAG do
             for slot = 1, C_Container.GetContainerNumSlots(bag) do
