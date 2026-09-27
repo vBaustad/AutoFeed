@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **BuffWarden can tell whether Well Fed is even possible for you.** AutoFeed now tells it whether your bags hold anything that grants the buff at all - food, or a buff drink on a mana class - so a reminder about a buff you have nothing to get can stay out of your way.
+- **Food you set aside in AutoFeed stays set aside.** Owning buff food is not the same as being willing to spend it, and BuffWarden had only the first of those to go on, so a player keeping a stack for the raid was told to eat it. AutoFeed answers both questions separately now: what you own, and what you would actually use. With "Save buff food for raids" on, or the food excluded, the second answer is no - BuffWarden can still show that the buff is missing, without pointing at your raid stack. "...except while leveling (+5% XP)" still overrides the saving, because that is what that setting is for.
+
 ## 1.4.0-beta6
 
 - Updated shared YippYapp library.
