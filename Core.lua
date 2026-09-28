@@ -828,8 +828,9 @@ end
 
 -- Create one managed macro on demand (per-character). Enables its "manage" toggle
 -- so UpdateMacro keeps it current, then fills the body immediately. Returns false
--- (with a chat note) if the character's macro slots are full.
-function AF:CreateMacroByKey(key)
+-- (with a chat note) if the character's macro slots are full. `quiet` drops the "drag it onto
+-- your bars" note, for a caller that places the macro itself.
+function AF:CreateMacroByKey(key, quiet)
     if not self.db or CombatBlocked() then return false end
     local def
     for _, m in ipairs(AF.MACROS) do if m.key == key then def = m; break end end
@@ -851,8 +852,10 @@ function AF:CreateMacroByKey(key)
             return false
         end
         self.char.owned[name] = true   -- ours from now on
-        print("|cff66ccffAutoFeed|r: created '" .. name
-            .. "'. Drag it from Esc > Macros onto your action bars.")
+        if not quiet then
+            print("|cff66ccffAutoFeed|r: created '" .. name
+                .. "'. Drag it from Esc > Macros onto your action bars.")
+        end
     end
 
     self.lastBody = self.lastBody or {}
@@ -922,6 +925,29 @@ function AF:ScheduleUpdate()
         AF.timer = nil
         AF:UpdateMacro()
     end)
+end
+
+-- ---------------------------------------------------------------------------
+-- Our macros, made on request by another YippYapp addon
+-- ---------------------------------------------------------------------------
+-- An addon that sets up action bars asks us to make our own macro rather than copying
+-- another character's: a copy is a second macro with our name that we don't own, so we would refuse
+-- to fill it. Create(name) makes the macro configured under that name, exactly as the "Create"
+-- button does, and returns its macro index - or nil if no macro of ours has that name, or it could
+-- not be made (in combat, macro slots full, or somebody else's macro already has the name).
+function AF:PublishMacroMaker()
+    if not (LIB and LIB.ProvideData) then return end
+    LIB.ProvideData("AutoFeedMacros", {
+        Create = function(name)
+            for _, m in ipairs(AF.MACROS) do
+                if AF.db and AF.db[m.slot] == name then
+                    if not AF:CreateMacroByKey(m.key, true) then return nil end
+                    local idx = GetMacroIndexByName(name)
+                    return (idx and idx > 0) and idx or nil
+                end
+            end
+        end,
+    })
 end
 
 -- ---------------------------------------------------------------------------
@@ -1124,6 +1150,7 @@ f:SetScript("OnEvent", function(_, event)
         C_Timer.After(2, function() AF:UpdateMacro() end) -- let item data cache first
         AF:RegisterWelcome()  -- the shared YippYapp window opens itself while no macro exists
         AF:PublishConsumables()
+        AF:PublishMacroMaker()
         if LIB and LIB.RegisterSelfTest then
             LIB.RegisterSelfTest("AutoFeed", function() return AF:SelfTest() end)
         end
