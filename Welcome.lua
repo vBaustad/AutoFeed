@@ -94,11 +94,11 @@ function AF:BuildWelcomePage(page)
 end
 
 function AF:ShowWelcome()
-    if LIB then LIB.OpenWelcome("AutoFeed") end
+    if LIB and LIB.OpenWelcome then LIB.OpenWelcome("AutoFeed") end
 end
 
 function AF:RegisterWelcome()
-    if not LIB then return end
+    if not (LIB and LIB.RegisterWelcome) then return end
     -- Macros are per character, so "seen" is too (AutoFeedCharDB): a fresh alt with no macros
     -- still gets the setup page.
     AutoFeedCharDB = AutoFeedCharDB or {}
