@@ -1146,7 +1146,6 @@ f:SetScript("OnEvent", function(_, event)
         ApplyDefaults()
         if AF.BuildOptions then AF:BuildOptions() end
         if AF.ApplyMinimapButton then AF:ApplyMinimapButton() end
-        if AF.RegisterLauncher then AF:RegisterLauncher() end
         C_Timer.After(2, function() AF:UpdateMacro() end) -- let item data cache first
         AF:RegisterWelcome()  -- the shared YippYapp window opens itself while no macro exists
         AF:PublishConsumables()

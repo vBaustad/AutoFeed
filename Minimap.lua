@@ -56,17 +56,3 @@ end
 function AutoFeed_OnAddonCompartmentLeave()
     GameTooltip:Hide()
 end
-
--- The shared launcher notch (LibForever): one bronze bar on the screen edge for all our addons.
-function AF:RegisterLauncher()
-    if not (LIB and LIB.RegisterLauncher) then return end
-    LIB.RegisterLauncher({
-        id = "AutoFeed", label = "AutoFeed", order = 40,
-        icon = "Interface\\AddOns\\AutoFeed\\Media\\notch",
-        onClick = function(button) AutoFeed_OnAddonCompartmentClick(nil, button) end,
-        status = function()
-            return AF.lastFood and ("Eating: " .. AF.lastFood.name .. " x" .. AF.lastFood.count) or nil
-        end,
-        tooltip = { "Click: settings and macros" },
-    }, AF.db)
-end
