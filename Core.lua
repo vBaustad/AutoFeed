@@ -783,7 +783,7 @@ end
 
 -- Updates an EXISTING macro's body (skips the call if unchanged). It never
 -- creates a macro - macros cost a per-character slot, so the player makes the
--- ones they want from the welcome window or settings. Missing macros are skipped.
+-- ones they want on the settings page. Missing macros are skipped.
 function AF:WriteMacro(name, body)
     self.lastBody = self.lastBody or {}
     local idx = GetMacroIndexByName(name)
@@ -1125,8 +1125,6 @@ SlashCmdList.AUTOFEED = function(msg)
             end
         end
         if found == 0 then print("  (no Consumable-class items found in bags)") end
-    elseif msg == "welcome" or msg == "macros" then
-        if AF.ShowWelcome then AF:ShowWelcome() end
     else
         AF:OpenOptions()
     end
@@ -1144,10 +1142,11 @@ f:RegisterUnitEvent("UNIT_AURA", "player")  -- re-pick the scroll when buffs cha
 f:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
         ApplyDefaults()
-        if AF.BuildOptions then AF:BuildOptions() end
+        -- The minimap button first: the settings page has a "show me in the minimap row" tick that
+        -- reads its state from the library, and an unregistered button answers "hidden".
         if AF.ApplyMinimapButton then AF:ApplyMinimapButton() end
+        if AF.BuildOptions then AF:BuildOptions() end
         C_Timer.After(2, function() AF:UpdateMacro() end) -- let item data cache first
-        AF:RegisterWelcome()  -- the shared YippYapp window opens itself while no macro exists
         AF:PublishConsumables()
         AF:PublishMacroMaker()
         if LIB and LIB.RegisterSelfTest then

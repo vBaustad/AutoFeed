@@ -1,6 +1,5 @@
 -- AutoFeed's settings panel, hosted in the YippYapp window (LibForever). Same layout as every
 -- YippYapp addon: title + version and one line on top, sections with headings, footer at the bottom.
--- The shared settings (minimap and launcher buttons) are on the YippYapp page in the same window.
 local ADDON, AF = ...
 local LIB = LibStub("LibForever-1.0", true)
 
@@ -39,10 +38,12 @@ end
 
 local function Gap(col) col.y = col.y - SECTION_GAP end
 
--- A checkbox with its label; the tooltip says what it does in a sentence or two.
-local function Check(col, label, key, tooltip, indent)
+-- A checkbox with its label; the tooltip says what it does in a sentence or two. Everything a
+-- checkbox looks like lives here, so the one setting that isn't ours (the minimap row, which the
+-- library owns) looks exactly like the ones that are.
+local function CheckBase(col, label, name, tooltip, indent, onClick)
     indent = indent or 0
-    local cb = CreateFrame("CheckButton", "AutoFeedCheck_" .. key, col.panel, "UICheckButtonTemplate")
+    local cb = CreateFrame("CheckButton", name, col.panel, "UICheckButtonTemplate")
     cb:SetSize(26, 26)
     cb:SetPoint("TOPLEFT", col.x + indent - 4, col.y + 3)
     local fs = col.panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
@@ -59,7 +60,14 @@ local function Check(col, label, key, tooltip, indent)
         GameTooltip:Show()
     end)
     cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    cb:SetScript("OnClick", function(self)
+    cb:SetScript("OnClick", onClick)
+    col.y = col.y - 26
+    return cb
+end
+
+-- One of AutoFeed's own settings: reads and writes AF.db[key], and Refresh fills it in.
+local function Check(col, label, key, tooltip, indent)
+    local cb = CheckBase(col, label, "AutoFeedCheck_" .. key, tooltip, indent, function(self)
         if not AF.db then return end
         AF.db[key] = self:GetChecked() and true or false
         AF.lastBody, AF.bagSig = nil, nil   -- the lists depend on the settings
@@ -67,7 +75,6 @@ local function Check(col, label, key, tooltip, indent)
     end)
     cb._afkey = key
     checks[#checks + 1] = cb
-    col.y = col.y - 26
     return cb
 end
 
@@ -82,7 +89,7 @@ end
 -- Sections
 -- ---------------------------------------------------------------------------
 -- Create-macro buttons. Macros aren't auto-created (each costs a per-character macro slot),
--- so the player makes the ones they want here or on the welcome page.
+-- so the player makes the ones they want here.
 local function MacrosSection(col)
     local panel = col.panel
     Header(col, "Macros")
@@ -240,6 +247,20 @@ local function ExclusionsSection(col)
     end
 end
 
+-- Whether AutoFeed is listed on the grouped YippYapp minimap button. The library owns this answer,
+-- not AF.db - it is the same setting whichever addon's page you change it on - so the box asks the
+-- library, and Refresh asks again in case another page changed it since.
+local function MinimapSection(col)
+    if not (LIB and LIB.SetMinimapButtonShown and LIB.IsMinimapButtonShown) then return end
+    Header(col, "Minimap")
+    col.panel._minimapCheck = CheckBase(col, "Show AutoFeed in the minimap row",
+        "AutoFeedCheck_minimapRow",
+        "YippYapp addons share one minimap button. Uncheck this and AutoFeed is no longer on it; "
+        .. "the other addons keep their place.", nil, function(self)
+            LIB.SetMinimapButtonShown("AutoFeed", self:GetChecked() and true or false)
+        end)
+end
+
 local function Footer(panel)
     local footer = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     footer:SetPoint("BOTTOMLEFT", 16, 10)
@@ -248,6 +269,34 @@ local function Footer(panel)
     footer:SetText("|cffffd100/af|r opens these settings.  |cffffd100/af status|r shows what each macro uses.\n"
         .. "Part of YippYapp - addons for WoW: Forever that work even better together.")
 end
+
+-- The help text, at the bottom of the page. These are the words the welcome page used to carry:
+-- what AutoFeed does, what each macro is for, and the one thing the player has to do by hand.
+-- The library owns where it sits and how wide it wraps, so there are no numbers here.
+local HELP = {
+    { "What it does", "AutoFeed keeps a handful of macros pointed at the best consumable in your "
+        .. "bags, and rewrites them as you loot, buy and use things up. You press the same button "
+        .. "at level 6 and at level 60 - what it reaches for changes underneath." },
+    { "The macros", "Food - eat the best food you have.\n"
+        .. "Water - drink the best water you have.\n"
+        .. "Healing and mana potions - your best, and safe to press mid-fight: if the top one runs "
+        .. "out the macro falls through to the next.\n"
+        .. "Scrolls - the next scroll buff you are missing, and blank once they are all up.\n"
+        .. "Bandage - your best bandage, with the next tier behind it." },
+    { "Getting started", "Each macro costs one of this character's macro slots, so create only the "
+        .. "ones you will use - the buttons are at the top of this page. Then drag each one from "
+        .. "Esc > Macros onto your action bars, once. After that you never touch them again." },
+    { "Buff food and Well Fed", "On Forever, Well Fed also gives +5% experience from kills, so "
+        .. "while you are below max level and missing the buff, the food macro reaches for buff "
+        .. "food until it is up. Switch that off above, or set your buff food aside for raids with "
+        .. "'Save buff food for raids' - other YippYapp addons can then see that it is set aside, "
+        .. "and will not tell you to eat it." },
+    { "If something looks wrong", "'Refresh macros now' at the top of this page re-reads every "
+        .. "item from scratch. "
+        .. "/af status says what each macro is pointing at right now, and what AutoFeed can see of "
+        .. "your buffs. Macros cannot be rewritten during a fight, so a change mid-combat lands "
+        .. "when the fight ends." },
+}
 
 -- ---------------------------------------------------------------------------
 -- The page
@@ -275,7 +324,11 @@ function AF:BuildOptions()
     PotionsSection(left)
 
     ScrollsSection(right); Gap(right)
-    ExclusionsSection(right)
+    ExclusionsSection(right); Gap(right)
+    MinimapSection(right)
+
+    -- Where the taller column finished: the help goes under both of them.
+    local contentBottom = math.min(left.y, right.y) - 24
 
     Footer(panel)
 
@@ -287,7 +340,19 @@ function AF:BuildOptions()
             cb:SetChecked(AF.db[cb._afkey] and true or false)
         end
         panel._refreshMacroBtns()
+        if panel._minimapCheck and LIB.IsMinimapButtonShown then
+            panel._minimapCheck:SetChecked(LIB.IsMinimapButtonShown("AutoFeed") ~= false)
+        end
         if atBuild ~= true then panel._renderExcludes() end
+        -- Laid out from here rather than at build: AddHelp wraps to the page's real width, which
+        -- the window only gives it once it is shown. Calling it again replaces the text.
+        if LIB and LIB.AddHelp then
+            LIB.AddHelp(panel, HELP, contentBottom)
+            -- The page is a scroll child, so its own height is what decides whether the help can
+            -- be scrolled to at all. Grow to fit it, with room left for the footer; never shrink.
+            local reach = -(LIB.HelpBottom and LIB.HelpBottom(panel) or 0) + 46
+            if reach > panel:GetHeight() then panel:SetHeight(reach) end
+        end
     end
     panel.OnRefresh = Refresh
     panel:SetScript("OnShow", Refresh)

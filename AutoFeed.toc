@@ -28,5 +28,4 @@ Libs\LibForever-1.0\SelfTest.lua
 
 Core.lua
 Options.lua
-Welcome.lua
 Minimap.lua

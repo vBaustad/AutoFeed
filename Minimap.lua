@@ -2,8 +2,8 @@ local ADDON, AF = ...
 
 -- Minimap button through LibDataBroker + LibDBIcon (via LibForever's helper), so it sits in the ring
 -- with the client's own geometry and drags like every other addon's. Left-click opens the addon's
--- main window; AutoFeed has none, so both clicks open its settings in the YippYapp window (the
--- Create-macro buttons are there too). The what's-new page is reached from inside that window.
+-- main window; AutoFeed has none, so both clicks open its settings in the YippYapp window,
+-- where the Create-macro buttons and the help text are.
 local LIB = LibStub("LibForever-1.0", true)
 
 local function OnClick()

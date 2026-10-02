@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **One way in: the YippYapp settings window.** The welcome window is gone - both the page of addon cards and AutoFeed's own introduction. Everything AutoFeed had to say now lives at the bottom of its settings page, under the switches: what it does, what each macro is for, how to get started, and what buff food and Well Fed are about. `/af` and the minimap button open that page, and `/af welcome` and `/af macros` land there too rather than opening a window of their own.
+- **The launcher bar is gone**, and AutoFeed's notch with it. It was off by default, so most people never had it; if you did, the minimap button and `/af` do the same job.
+- **"Show AutoFeed in the minimap row" is on AutoFeed's own settings page now.** YippYapp addons always share one grouped minimap button, so the only choice left is whether AutoFeed is listed on it - and that choice sits with AutoFeed rather than on a shared page that no longer exists.
+
 ## 1.4.0-beta7
 
 - **BuffWarden can tell whether Well Fed is even possible for you.** AutoFeed now tells it whether your bags hold anything that grants the buff at all - food, or a buff drink on a mana class - so a reminder about a buff you have nothing to get can stay out of your way.
