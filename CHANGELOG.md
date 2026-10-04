@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0-beta8
 
 - **One way in: the YippYapp settings window.** The welcome window is gone - both the page of addon cards and AutoFeed's own introduction. Everything AutoFeed had to say now lives at the bottom of its settings page, under the switches: what it does, what each macro is for, how to get started, and what buff food and Well Fed are about. `/af` and the minimap button open that page, and `/af welcome` and `/af macros` land there too rather than opening a window of their own.
 - **The launcher bar is gone**, and AutoFeed's notch with it. It was off by default, so most people never had it; if you did, the minimap button and `/af` do the same job.
