@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- **Out of beta, for the launch of WoW: Forever.** AutoFeed is the same as 1.4.0-beta8. It has been checked against the game's newest client, build 1.60.1.70707, and nothing in it changes what AutoFeed uses.
+
 ## 1.4.0-beta8
 
 - **One way in: the YippYapp settings window.** The welcome window is gone - both the page of addon cards and AutoFeed's own introduction. Everything AutoFeed had to say now lives at the bottom of its settings page, under the switches: what it does, what each macro is for, how to get started, and what buff food and Well Fed are about. `/af` and the minimap button open that page, and `/af welcome` and `/af macros` land there too rather than opening a window of their own.
