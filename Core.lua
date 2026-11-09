@@ -20,6 +20,49 @@ local DYNAMIC_ICON = 134400
 local MAX_BLACKLIST = 250   -- excluded items kept in SavedVariables
 local MAX_CACHE = 400       -- classified items kept in memory
 
+-- RAW FISH IS FOOD AND A COOKING MATERIAL AT ONCE. Forever moved every edible raw fish from
+-- Consumable to Trade Goods > Meat (ClassID 7, SubclassID 8; Classic Era files them under 0), so
+-- the Consumable gate in Classify dropped all of them without a word. These are the 19 items of
+-- class 7/8 with a use effect in build 1.60.1.70790 - every one a fish, no raw meat in Forever can
+-- be eaten - each with the cooking recipes that take it (skilllineability SkillLine 185 joined to
+-- spellreagents and the CREATE_ITEM effect). Every one cooks into something, so whether it is
+-- "food" or "a material" depends on the player: see CanCook.
+local RAW_FISH = {
+    [13888] = { 18245, 470359, 1225763 }, -- Darkclaw Lobster
+    [6291] = { 7751 },                    -- Raw Brilliant Smallfish
+    [6308] = { 7755 },                    -- Raw Bristle Whisker Catfish
+    [13754] = { 18239 },                  -- Raw Glossy Mightfish
+    [21153] = { 25954 },                  -- Raw Greater Sagefish
+    [6317] = { 7754 },                    -- Raw Loch Frenzy
+    [6289] = { 7753 },                    -- Raw Longjaw Mud Snapper
+    [8365] = { 20916 },                   -- Raw Mithril Head Trout
+    [13759] = { 18243 },                  -- Raw Nightfin Snapper
+    [6361] = { 7827 },                    -- Raw Rainbow Fin Albacore
+    [13758] = { 18241, 470370 },          -- Raw Redgill
+    [6362] = { 7828, 1225762 },           -- Raw Rockscale Cod
+    [21071] = { 25704 },                  -- Raw Sagefish
+    [6303] = { 7752 },                    -- Raw Slitherskin Mackerel
+    [8959] = { 1247741 },                 -- Raw Spinefin Halibut
+    [4603] = { 18238, 1225762 },          -- Raw Spotted Yellowtail
+    [13756] = { 18242 },                  -- Raw Summer Bass
+    [13760] = { 18244 },                  -- Raw Sunscale Salmon
+    [13889] = { 18247 },                  -- Raw Whitescale Salmon
+}
+
+-- True when the player knows a recipe that cooks this fish: then it is a material first, and the
+-- macros eat it only when nothing else is left. A fish nobody here can cook is plain food.
+-- IsPlayerSpell answers for profession recipes (checked in game, 2026-09-19). Without it, assume
+-- they can cook: saving a fish costs one macro pick, eating a cooking material cannot be undone.
+local function CanCook(itemID)
+    local recipes = RAW_FISH[itemID]
+    if not recipes then return false end
+    if not IsPlayerSpell then return true end
+    for _, spell in ipairs(recipes) do
+        if IsPlayerSpell(spell) then return true end
+    end
+    return false
+end
+
 -- ---------------------------------------------------------------------------
 -- Defaults / saved variables
 -- ---------------------------------------------------------------------------
@@ -142,14 +185,16 @@ local function Classify(bag, slot, ignoreBlacklist)
             health   = cached.health,
             mana     = cached.mana,
             kind     = cached.kind,
+            raw      = cached.raw,
         }
     end
 
-    -- Gate on Consumable (classID 0). Food shows up under several different
-    -- subclasses, so we don't trust the subclass number -- we classify food vs
-    -- potion from the tooltip wording below ("restores X over N sec" = food).
+    -- Gate on Consumable (classID 0), plus the raw fish Forever files under Trade Goods (RAW_FISH).
+    -- Food shows up under several different subclasses, so we don't trust the subclass number --
+    -- we classify food vs potion from the tooltip wording below ("restores X over N sec" = food).
     local _, _, _, _, _, classID, subClassID = GetItemInfoInstant(itemID)
-    if classID ~= 0 then CacheVerdict(itemID, false); return nil end
+    local raw = RAW_FISH[itemID] ~= nil
+    if classID ~= 0 and not raw then CacheVerdict(itemID, false); return nil end
 
     local itemName = GetItemInfo(itemID)
     local loaded = itemName ~= nil
@@ -241,7 +286,7 @@ local function Classify(bag, slot, ignoreBlacklist)
     if cacheable then
         CacheVerdict(itemID, {
             name = itemName, reqLevel = reqLevel, buff = buff, conjured = conjured,
-            health = health, mana = mana, kind = kind,
+            health = health, mana = mana, kind = kind, raw = raw,
         })
     end
 
@@ -255,6 +300,7 @@ local function Classify(bag, slot, ignoreBlacklist)
         health   = health,
         mana     = mana,
         kind     = kind,
+        raw      = raw,
     }
 end
 
@@ -269,6 +315,11 @@ local function BagSignature()
             local info = C_Container.GetContainerItemInfo(bag, slot)
             if info and info.itemID then
                 parts[#parts + 1] = info.itemID .. "x" .. (info.stackCount or 1)
+                -- learning the recipe turns a fish from food into a material without the bags
+                -- changing, so what we know about it is part of what the scan depends on
+                if RAW_FISH[info.itemID] then
+                    parts[#parts + 1] = CanCook(info.itemID) and "k" or "n"
+                end
             end
         end
     end
@@ -280,6 +331,7 @@ local function ScanBags()
     AF.scanPending = false   -- Classify() sets this true if any item wasn't loaded yet
     local level = UnitLevel("player")
     local foods, foodsAll, drinks, drinksAll = {}, {}, {}, {}
+    local foodsLast, drinksLast = {}, {}
     local healPots, manaPots, bandages, wellFed = {}, {}, {}, {}
 
     for bag = 0, LAST_BAG do
@@ -291,16 +343,20 @@ local function ScanBags()
             if c and c.reqLevel <= level and c.buff then wellFed[#wellFed + 1] = c end
             if c and c.reqLevel <= level and not AF.db.blacklist[c.id] then
                 if c.kind == "food" then
+                    -- a fish you can cook goes in the "last" lists: eaten only when nothing else is left
+                    local saved = c.raw and CanCook(c.id)
                     if c.health > 0 then
                         foodsAll[#foodsAll + 1] = c
                         if not (AF.db.filterBuffFood and c.buff) then
-                            foods[#foods + 1] = c
+                            local list = saved and foodsLast or foods
+                            list[#list + 1] = c
                         end
                     end
                     if c.mana > 0 then
                         drinksAll[#drinksAll + 1] = c
                         if not (AF.db.filterBuffFood and c.buff) then
-                            drinks[#drinks + 1] = c
+                            local list = saved and drinksLast or drinks
+                            list[#list + 1] = c
                         end
                     end
                 elseif c.kind == "potion" then
@@ -315,10 +371,11 @@ local function ScanBags()
 
     -- foodsAll/drinksAll include the buff food the filter keeps out of foods/drinks; they word the
     -- "nothing usable" message, feed the Well Fed exception, and rank everything for BagWarden.
-    -- wellFed is every Well Fed food and drink in the bags, excluded ones included.
+    -- wellFed is every Well Fed food and drink in the bags, excluded ones included. foodsLast and
+    -- drinksLast hold the raw fish the player can cook, for when foods/drinks come up empty.
     return {
-        foods = foods, foodsAll = foodsAll,
-        drinks = drinks, drinksAll = drinksAll,
+        foods = foods, foodsAll = foodsAll, foodsLast = foodsLast,
+        drinks = drinks, drinksAll = drinksAll, drinksLast = drinksLast,
         healPots = healPots, manaPots = manaPots, bandages = bandages,
         wellFed = wellFed,
     }
@@ -565,14 +622,19 @@ local function BuildTiers(lists, protect, foundScrolls, hasMana)
     -- Conjured is checked before anything else on purpose: the tier answers "how annoyed would you
     -- be to lose this?", and a mage remakes conjured food and water in seconds, for free - even the
     -- conjured kind that grants a buff.
+    -- Raw fish is never "spare": that is BagWarden's first group, ahead of grey junk, and a cooking
+    -- material is not something anyone replaces for free. Unless the macro is eating it, it gets no
+    -- tier at all and BagWarden judges it as the trade good it is.
     for _, c in ipairs(lists.foodsAll) do
         if c.conjured then Rank(c.id, "spare")
         elseif c.buff then Rank(c.id, "critical")       -- Well Fed / stat / +5% XP food
         elseif protect[c.id] then Rank(c.id, "useful")  -- the plain food the macro eats
-        else Rank(c.id, "spare") end                    -- surplus stacks further down the ranking
+        elseif not c.raw then Rank(c.id, "spare") end   -- surplus stacks further down the ranking
     end
     for _, c in ipairs(lists.drinksAll) do
-        if c.conjured then Rank(c.id, "spare")
+        if c.raw then
+            if protect[c.id] then Rank(c.id, "useful") end
+        elseif c.conjured then Rank(c.id, "spare")
         elseif c.buff then Rank(c.id, "critical")
         elseif not hasMana then Rank(c.id, "spare")       -- a rage/energy class doesn't drink
         elseif protect[c.id] then Rank(c.id, "critical")  -- water matters most to a mana class
@@ -646,15 +708,17 @@ local function BuildPlan(db, lists, hasMana)
     local eatable = (wantBuff or not db.filterBuffFood) and (buffFood or buffDrink) or nil
     plan.eatableBuffFood = eatable and eatable.id or false
 
+    -- The "last" lists only when the ordinary ones are empty: a fish you can cook into better food
+    -- is eaten raw only when there is nothing else, and then the macro still has something to eat.
     local food = wantBuff and buffFood or nil
-    food = food or Pick(lists.foods, "health")
+    food = food or Pick(lists.foods, "health") or Pick(lists.foodsLast, "health")
 
     local drink
     if db.includeDrink and hasMana then
         if wantBuff and not (food and food.buff) then
             drink = buffDrink
         end
-        drink = drink or Pick(lists.drinks, "mana")
+        drink = drink or Pick(lists.drinks, "mana") or Pick(lists.drinksLast, "mana")
     end
     plan.forWellFed = wantBuff and ((food and food.buff) or (drink and drink.buff)) or false
 
@@ -1104,7 +1168,7 @@ SlashCmdList.AUTOFEED = function(msg)
             .. AF.db.manaMacroName .. "' (mana pot), '" .. AF.db.scrollMacroName
             .. "' (scrolls) from the ? Macros tab onto your action bars.")
     elseif msg == "debug" or msg == "scan" then
-        print("|cff66ccffAutoFeed|r debug -- consumables in bags (class 0 only):")
+        print("|cff66ccffAutoFeed|r debug -- consumables and raw fish in bags:")
         local found = 0
         for bag = 0, LAST_BAG do
             for slot = 1, C_Container.GetContainerNumSlots(bag) do
@@ -1112,7 +1176,7 @@ SlashCmdList.AUTOFEED = function(msg)
                 if info and info.itemID then
                     local name, _, _, _, _, _, _, _, _, _ = GetItemInfo(info.itemID)
                     local _, itype, isub, _, _, classID, subClassID = GetItemInfoInstant(info.itemID)
-                    if classID == 0 then
+                    if classID == 0 or RAW_FISH[info.itemID] then
                         local c = Classify(bag, slot)
                         local res = c and (c.kind .. " hp=" .. c.health .. " mp=" .. c.mana) or "ignored"
                         print(("  %s |cffaaaaaa[c%s s%s %s/%s]|r -> %s"):format(
@@ -1137,6 +1201,8 @@ local f = CreateFrame("Frame")
 f:RegisterEvent("PLAYER_LOGIN")
 f:RegisterEvent("BAG_UPDATE_DELAYED")
 f:RegisterEvent("PLAYER_LEVEL_UP")
+-- a cooking recipe learned at a trainer changes no bag, and turns a fish from food into a material
+f:RegisterEvent("NEW_RECIPE_LEARNED")
 f:RegisterEvent("PLAYER_REGEN_ENABLED")
 f:RegisterUnitEvent("UNIT_AURA", "player")  -- re-pick the scroll when buffs change
 f:SetScript("OnEvent", function(_, event)
@@ -1160,7 +1226,7 @@ f:SetScript("OnEvent", function(_, event)
         if AF.db and (AF.db.includeScrolls or AF.db.wellFedXP) then
             if InCombatLockdown() then AF.pending = true else AF:ScheduleUpdate() end
         end
-    else -- BAG_UPDATE_DELAYED / PLAYER_LEVEL_UP
+    else -- BAG_UPDATE_DELAYED / PLAYER_LEVEL_UP / NEW_RECIPE_LEARNED
         if AF.db then AF:ScheduleUpdate() end
     end
 end)

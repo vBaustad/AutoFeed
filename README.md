@@ -11,6 +11,7 @@ When a stack runs out, you level up, or you loot something better, the macros re
 - **Food & water** — picks the best item for your level (conjured first, optional), drains partial stacks, and can eat + drink on a single click.
 - **Well Fed XP** — on Forever, Well Fed also gives +5% experience from kills. While you're leveling without the buff, the food macro eats buff food until it's up, then goes back to plain food (optional).
 - **Buff-food filter** — otherwise ignores Well Fed / stat food, so you save it for raids and dungeons.
+- **Raw fish** — counts as food. A fish you know how to cook is saved for cooking: the food macro eats it raw only when it has nothing else to eat.
 - **Healing & mana potions** — combat-safe macros that list your top 3 tiers, so if your best potion runs out mid-fight the next one fires (they share the cooldown, so only one is used). Choose **strongest-first** or **weakest-first** (drain the small ones, save the big).
 - **Scroll buffs** — cycles through your Scrolls of Stamina / Strength / Agility / Intellect / Spirit / Protection, showing the next buff you're missing and going blank once you're fully buffed. Always self-targeted, so you never buff a passerby.
 - **Bandages** — a macro pointed at your best bandage (with the next tier as a fallback).

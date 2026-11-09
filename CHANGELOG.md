@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Raw fish counts as food.** On WoW: Forever, raw fish like Raw Bristle Whisker Catfish are filed as cooking materials instead of food, so AutoFeed never saw them, even though you can eat them. Now the food macro uses them. A fish you know how to cook is saved for cooking: the macro eats it raw only when it has nothing else to eat. A fish you cannot cook counts as ordinary food.
+
 ## 1.4.0
 
 - **Out of beta, for the launch of WoW: Forever.** AutoFeed is the same as 1.4.0-beta8. It has been checked against the game's newest client, build 1.60.1.70707, and nothing in it changes what AutoFeed uses.

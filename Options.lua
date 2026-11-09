@@ -277,7 +277,8 @@ local HELP = {
     { "What it does", "AutoFeed keeps a handful of macros pointed at the best consumable in your "
         .. "bags, and rewrites them as you loot, buy and use things up. You press the same button "
         .. "at level 6 and at level 60 - what it reaches for changes underneath." },
-    { "The macros", "Food - eat the best food you have.\n"
+    { "The macros", "Food - eat the best food you have. Raw fish you know how to cook is saved "
+        .. "for cooking, and eaten raw only when the macro has nothing else to eat.\n"
         .. "Water - drink the best water you have.\n"
         .. "Healing and mana potions - your best, and safe to press mid-fight: if the top one runs "
         .. "out the macro falls through to the next.\n"
