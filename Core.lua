@@ -141,12 +141,32 @@ end
 -- ---------------------------------------------------------------------------
 local function num(s) return tonumber((s:gsub(",", ""))) end
 
--- Reads a "Restores N <resource>" or "Restores N to M <resource>" amount.
--- Potions use ranges (instant); food/drink use a single number (over time).
+-- How much of `resource` ("health" or "mana") a tooltip line restores, or nil. Potions use ranges
+-- (instant; the average counts), food and drink a single number (over time).
+--
+-- ONE LINE CAN RESTORE BOTH, worded four ways, and this used to read only the word straight after
+-- the number - so the second half of each was lost. 49 Consumables in build 1.60.1.70790 have spell
+-- text that restores two things; the shapes, lowercased as Classify hands them over:
+--   "restores 720 to 880 mana and health."             Tessa's Tonic, Major Rejuvenation Potion
+--   "restores 90 to 150 mana and 90 to 150 health."    Minor Rejuvenation Potion, Wildvine Potion
+--   "restores 2148 health and 4410 mana over 30 sec."  Enriched Manna Biscuit, the battleground rations
+--   "restores 1200 health and mana."                   Tea with Sugar
+-- Tessa's Tonic never reached the healing-potion macro, and no ration or manna biscuit was ever
+-- water for a mana class. Amounts given as a percentage ("4% of your health") are still not read.
 local function ParseRestore(t, resource)
-    local lo, hi = t:match("restores%s+([%d,]+)%s+to%s+([%d,]+)%s+" .. resource)
+    local other = (resource == "health") and "mana" or "health"
+    -- One amount for both: "<amount> mana and health", in either order.
+    for _, pair in ipairs({ other .. "%s+and%s+" .. resource, resource .. "%s+and%s+" .. other }) do
+        local lo, hi = t:match("restores%s+([%d,]+)%s+to%s+([%d,]+)%s+" .. pair)
+        if lo and hi then return (num(lo) + num(hi)) / 2 end
+        local n = t:match("restores%s+([%d,]+)%s+" .. pair)
+        if n then return num(n) end
+    end
+    -- Its own amount, anywhere in the same sentence ([^%.] stops at the full stop, so a later
+    -- sentence - "gain 15 Stamina", "4 mana every 5 seconds" - is never read as the restore).
+    local lo, hi = t:match("restores[^%.]-([%d,]+)%s+to%s+([%d,]+)%s+" .. resource)
     if lo and hi then return (num(lo) + num(hi)) / 2 end
-    local n = t:match("restores%s+([%d,]+)%s+" .. resource)
+    local n = t:match("restores[^%.]-([%d,]+)%s+" .. resource)
     if n then return num(n) end
     return nil
 end
@@ -968,11 +988,18 @@ function AF:UpdateMacro()
     -- cached yet, so the scan can miss food/potions that really are in the bags.
     -- When ScanBags flagged that, retry shortly - bounded - until it settles.
     -- One retry timer at a time, however many updates run meanwhile.
+    --
+    -- The retry has to SCAN AGAIN, and it did not: the bags are exactly what they were, so the
+    -- signature check above handed back the very scan that missed the item, eight times over, and
+    -- a freshly looted Spider Sausage stayed out of the food macro until something else changed in
+    -- the bags or the UI was reloaded ("jeg reloadet og den viste seg", 2026-11-15). Clearing the
+    -- signature is what makes the retry read the item whose data has arrived since.
     if self.scanPending and (self.loadRetries or 0) < 8 then
         self.loadRetries = (self.loadRetries or 0) + 1
         if not self.retryTimer then
             self.retryTimer = C_Timer.NewTimer(1.5, function()
                 AF.retryTimer = nil
+                AF.bagSig = nil
                 AF:UpdateMacro()
             end)
         end

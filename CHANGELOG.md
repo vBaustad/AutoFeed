@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Potions and food that restore both health and mana are read in full.** AutoFeed only read the first of the two, so Tessa's Tonic and the Rejuvenation Potions ("restores mana and health") never reached the healing-potion macro, and Enriched Manna Biscuits, Senggin Root and the battleground rations ("restores health and mana") were never used as water. Now they count for both, ranked by what they restore like everything else.
+- **Food and potions you have just looted reach the macros.** An item the game had not finished loading when it landed in your bags could stay out of the macros until something else changed in your bags or you reloaded, even though AutoFeed tried again. Now the second try reads your bags again and picks it up.
+
 ## 1.5.0
 
 - **Raw fish counts as food.** On WoW: Forever, raw fish like Raw Bristle Whisker Catfish are filed as cooking materials instead of food, so AutoFeed never saw them, even though you can eat them. Now the food macro uses them. A fish you know how to cook is saved for cooking: the macro eats it raw only when it has nothing else to eat. A fish you cannot cook counts as ordinary food.
