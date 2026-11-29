@@ -61,6 +61,7 @@ local function CheckBase(col, label, name, tooltip, indent, onClick)
     end)
     cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
     cb:SetScript("OnClick", onClick)
+    cb._label = fs
     col.y = col.y - 26
     return cb
 end
@@ -123,7 +124,12 @@ local function MacrosSection(col)
     local refresh = Button(panel, "Refresh macros now", 123)
     refresh:SetPoint("LEFT", allBtn, "RIGHT", 4, 0)
     refresh:SetScript("OnClick", function() AF:RefreshNow() end)
-    col.y = col.y - 26
+    col.y = col.y - 30
+
+    local names = Check(col, "Hide macro names on action bars", "hideMacroNames",
+        "Hides the name under AutoFeed's macros on Blizzard's action bars; the icon still shows what "
+        .. "they use. Bar addons such as Bartender have a setting of their own.")
+    names:HookScript("OnClick", function() AF:ApplyMacroNames() end)
 
     function panel._refreshMacroBtns()
         for _, mb in ipairs(macroBtns) do
@@ -148,7 +154,8 @@ local function FoodSection(col)
     Check(col, "...except while leveling (+5% XP)", "wellFedXP",
         "On Forever, Well Fed also increases experience from kills by 5%. While you're below max level "
         .. "and not Well Fed, the food macro picks buff food (or buff drink if you have no buff food) "
-        .. "until the buff is up, then goes back to plain food.", 20)
+        .. "until the buff is up, then goes back to plain food. If buff food is all you have, it eats "
+        .. "that rather than nothing.", 20)
     Check(col, "Prioritize conjured food/water", "prioritizeConjured",
         "Use conjured (mage) food and water before normal items.")
     Check(col, "Water macro (mana classes)", "includeDrink",
@@ -159,11 +166,69 @@ local function FoodSection(col)
         .. "The separate water macro stays available too.")
 end
 
+-- How long the pause before the potion is: a label and a dropdown, under the checkbox it belongs to.
+local function PauseMenu(col, indent)
+    local label = col.panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    label:SetPoint("TOPLEFT", col.x + indent, col.y - 4)
+    label:SetText("Pause")
+
+    local menu = CreateFrame("DropdownButton", "AutoFeedPauseMenu", col.panel, "WowStyle1DropdownTemplate")
+    menu:SetPoint("LEFT", label, "RIGHT", 10, 0)
+    menu:SetWidth(110)
+    menu:SetupMenu(function(_, root)
+        for _, seconds in ipairs(AF.PAUSE_CHOICES) do
+            root:CreateRadio(("%d seconds"):format(seconds), function()
+                return AF.PauseSeconds(AF.db.pauseSeconds) == seconds
+            end, function()
+                AF.db.pauseSeconds = seconds
+                AF:ScheduleUpdate()
+            end)
+        end
+    end)
+    menu:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Pause", 1, 1, 1)
+        GameTooltip:AddLine("How long to leave the button alone before a press is a potion. It is counted "
+            .. "roughly: changing target or pressing Shift, Ctrl or Alt makes it run out sooner.", nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    menu:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    menu._label = label
+    col.y = col.y - 32
+    return menu
+end
+
 local function PotionsSection(col)
     Header(col, "Potions (usable in combat)")
-    Check(col, "Healing-potion macro (" .. AF.db.healMacroName .. ")", "includeHealPot",
+    local heal = Check(col, "Healing-potion macro (" .. AF.db.healMacroName .. ")", "includeHealPot",
         "Keeps a healing-potion macro updated with your best 3 potion tiers, strongest first. "
         .. "Works mid-fight: if your top potion runs out, it falls through to the next.")
+    local stone = Check(col, "Healthstone first", "healthstoneFirst",
+        "With a Healthstone ready, the healing macro uses it before any potion, and a second press right "
+        .. "after it is not a potion. Right-click uses a potion instead.", 20)
+    local after = Check(col, "Potion after a pause", "potionAfterPause",
+        "Use the stone in a fight, then leave the button alone for the pause: from the next press the "
+        .. "button is your potions for the rest of that fight. Pressing during the pause starts it again. "
+        .. "Unchecked, the button stays on the stone until just after the fight, and the potion is on "
+        .. "right-click.", 40)
+    local pause = PauseMenu(col, 64)
+
+    -- Each of the three only does something while the one it is indented under is on.
+    local function Enable(widget, on)
+        widget:SetEnabled(on)
+        widget._label:SetAlpha(on and 1 or 0.5)
+    end
+    function col.panel._refreshStone()
+        local stoneOn = (AF.db.includeHealPot and AF.db.healthstoneFirst) and true or false
+        Enable(stone, AF.db.includeHealPot and true or false)
+        Enable(after, stoneOn)
+        Enable(pause, (stoneOn and AF.db.potionAfterPause) and true or false)
+        pause:GenerateMenu()   -- the button shows the saved choice
+    end
+    for _, cb in ipairs({ heal, stone, after }) do
+        cb:HookScript("OnClick", function() col.panel._refreshStone() end)
+    end
+    stone:HookScript("OnClick", function() col.panel._renderExcludes() end)   -- stones are listed only while on
     Check(col, "Mana-potion macro (" .. AF.db.manaMacroName .. ")", "includeManaPot",
         "Same as healing potions, for mana. No effect on rage/energy classes.")
     Check(col, "Weakest potions first", "potionWeakestFirst",
@@ -282,6 +347,9 @@ local HELP = {
         .. "Water - drink the best water you have.\n"
         .. "Healing and mana potions - your best, and safe to press mid-fight: if the top one runs "
         .. "out the macro falls through to the next.\n"
+        .. "Healthstone first (off until you tick it) - a ready stone goes before the potions. In a "
+        .. "fight, leave the button alone for the pause and it becomes your potions; hammering it "
+        .. "stays on the stone, and right-click is a potion straight away.\n"
         .. "Scrolls - the next scroll buff you are missing, and blank once they are all up.\n"
         .. "Bandage - your best bandage, with the next tier behind it." },
     { "Getting started", "Each macro costs one of this character's macro slots, so create only the "
@@ -289,7 +357,8 @@ local HELP = {
         .. "Esc > Macros onto your action bars, once. After that you never touch them again." },
     { "Buff food and Well Fed", "On Forever, Well Fed also gives +5% experience from kills, so "
         .. "while you are below max level and missing the buff, the food macro reaches for buff "
-        .. "food until it is up. Switch that off above, or set your buff food aside for raids with "
+        .. "food until it is up, and whenever it is all you have. Switch that off above, or set your "
+        .. "buff food aside for raids with "
         .. "'Save buff food for raids' - other YippYapp addons can then see that it is set aside, "
         .. "and will not tell you to eat it." },
     { "If something looks wrong", "'Refresh macros now' at the top of this page re-reads every "
@@ -341,6 +410,7 @@ function AF:BuildOptions()
             cb:SetChecked(AF.db[cb._afkey] and true or false)
         end
         panel._refreshMacroBtns()
+        panel._refreshStone()
         if panel._minimapCheck and LIB.IsMinimapButtonShown then
             panel._minimapCheck:SetChecked(LIB.IsMinimapButtonShown("AutoFeed") ~= false)
         end

@@ -66,6 +66,16 @@ end
 -- ---------------------------------------------------------------------------
 -- Defaults / saved variables
 -- ---------------------------------------------------------------------------
+AF.PAUSE_CHOICES = { 2, 3, 5, 8, 10 }   -- seconds; under two, an ordinary rhythm of presses is a pause
+
+-- A saved pause is data: one of the choices, or the default.
+function AF.PauseSeconds(value)
+    for _, seconds in ipairs(AF.PAUSE_CHOICES) do
+        if value == seconds then return seconds end
+    end
+    return 3
+end
+
 local defaults = {
     filterBuffFood     = true,   -- ignore food/drink that grants Well Fed / stat buffs
     wellFedXP          = true,   -- ...except while leveling without Well Fed: its +5% XP makes buff food worth it
@@ -75,6 +85,9 @@ local defaults = {
     includeHealPot     = true,   -- manage the healing-potion macro
     includeManaPot     = true,   -- manage the mana-potion macro (only matters for mana classes)
     potionWeakestFirst = false,  -- false = strongest potion first; true = drain weak ones, save the big
+    healthstoneFirst   = false,  -- the healing macro uses a ready Healthstone before the potions
+    potionAfterPause   = true,   -- ...and then, in a fight, a press after a pause is a potion
+    pauseSeconds       = 3,      -- how long that pause is, one of AF.PAUSE_CHOICES
     includeScrolls     = true,   -- manage the scroll-buff cycler macro
     includeBandage     = true,   -- manage the bandage macro
     macroName          = "AutoFeed",
@@ -83,6 +96,7 @@ local defaults = {
     manaMacroName      = "AutoManaPot",
     scrollMacroName    = "AutoScroll",
     bandageMacroName   = "AutoBandage",
+    hideMacroNames     = false,  -- fade the name Blizzard's action bars write under AutoFeed's macros
     blacklist          = {},     -- [itemID] = time() it was excluded, never use these
 }
 
@@ -327,6 +341,28 @@ end
 -- ---------------------------------------------------------------------------
 -- Scan all bags -> filtered + unfiltered candidate lists
 -- ---------------------------------------------------------------------------
+-- HEALTHSTONES CAN GO FIRST IN THE HEALING MACRO (a CurseForge request, 2026-11-22; a setting, off until
+-- it is ticked). They are not potions:
+-- every one is cooldown category 1153 and every healing potion is category 4 (itemeffect, build 70959),
+-- so two plain /use lines spend both on one press. By item ID, so no item name or language is involved.
+-- { level it needs, health it restores (EffectBasePointsF) }: the improved stones are items of their own.
+local HEALTHSTONE = {
+    [5512]  = { 1, 120 },   [19004] = { 1, 110 },   [19005] = { 1, 120 },    -- Minor
+    [5511]  = { 12, 300 },  [19006] = { 12, 275 },  [19007] = { 12, 300 },   -- Lesser
+    [5509]  = { 24, 600 },  [19008] = { 24, 550 },  [19009] = { 24, 600 },   -- Healthstone
+    [5510]  = { 36, 960 },  [19010] = { 36, 880 },  [19011] = { 36, 960 },   -- Greater
+    [9421]  = { 48, 1440 }, [19012] = { 48, 1320 }, [19013] = { 48, 1440 },  -- Major
+}
+
+-- Seconds until the stone can be used, 0 when it can, or nil when the client won't say. Mana gems,
+-- Thistle Tea and some trinkets share its cooldown, so "in the bags" is not "ready".
+local function StoneWait(id)
+    local start, duration = C_Container.GetItemCooldown(id)
+    if issecretvalue(start) or issecretvalue(duration) then return nil end
+    if not start or not duration or start <= 0 or duration <= 1.5 then return 0 end
+    return math.max(0, start + duration - GetTime())
+end
+
 -- What the bags hold right now, as a cheap string. Item data isn't read, only IDs and counts.
 local function BagSignature()
     local parts = {}
@@ -353,10 +389,16 @@ local function ScanBags()
     local foods, foodsAll, drinks, drinksAll = {}, {}, {}, {}
     local foodsLast, drinksLast = {}, {}
     local healPots, manaPots, bandages, wellFed = {}, {}, {}, {}
+    local stones = {}
 
     for bag = 0, LAST_BAG do
         local slots = C_Container.GetContainerNumSlots(bag)
         for slot = 1, slots do
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            local stone = info and info.itemID and HEALTHSTONE[info.itemID]
+            if stone and AF.db.healthstoneFirst and stone[1] <= level and not AF.db.blacklist[info.itemID] then
+                stones[#stones + 1] = { id = info.itemID, health = stone[2], count = info.stackCount or 1 }
+            end
             -- Classify everything, excluded items too: they stay out of the macro lists below, but
             -- the Well Fed answer has to know they are in the bags (see PublishConsumables).
             local c = Classify(bag, slot, true)
@@ -396,7 +438,7 @@ local function ScanBags()
     return {
         foods = foods, foodsAll = foodsAll, foodsLast = foodsLast,
         drinks = drinks, drinksAll = drinksAll, drinksLast = drinksLast,
-        healPots = healPots, manaPots = manaPots, bandages = bandages,
+        healPots = healPots, manaPots = manaPots, bandages = bandages, stones = stones,
         wellFed = wellFed,
     }
 end
@@ -552,7 +594,9 @@ function AF:GetExcludables()
                 local name = GetItemInfo(id)
                 if name then
                     local stat = name:match("^Scroll of (%a+)")
-                    if stat and STAT_SET[stat] then
+                    if AF.db.healthstoneFirst and HEALTHSTONE[id] then
+                        out[#out + 1] = { id = id, name = name, kind = "heal" }
+                    elseif stat and STAT_SET[stat] then
                         out[#out + 1] = { id = id, name = name, kind = "scroll" }
                     else
                         local c = Classify(bag, slot, true)
@@ -609,11 +653,16 @@ function AF:WellFedState()
     return unreadable and "unknown" or "no"
 end
 
--- true/false, or the previous answer when buffs can't be read (keep the macro as it was).
-local function WantsWellFed()
+-- Levelling, as far as food goes: below max level, earning experience, with the Well Fed XP setting on.
+local function Leveling()
     if not AF.db.wellFedXP then return false end
     if IsXPUserDisabled() then return false end
-    if UnitLevel("player") >= GetMaxLevelForPlayerExpansion() then return false end
+    return UnitLevel("player") < GetMaxLevelForPlayerExpansion()
+end
+
+-- true/false, or the previous answer when buffs can't be read (keep the macro as it was).
+local function WantsWellFed()
+    if not Leveling() then return false end
     local state = AF:WellFedState()
     if state == "unknown" then return AF.lastWantBuff or false end
     AF.lastWantBuff = (state == "no")
@@ -626,6 +675,165 @@ local function UseLine(id, self_)
     id = tonumber(id)
     if not id then return nil end
     return self_ and ("/use [@player] item:%d"):format(id) or ("/use item:%d"):format(id)
+end
+
+local STONE_HOLD = 2        -- seconds the macro stays on a stone just used, without the pause (see AF:UpdateMacro)
+
+-- The healing macro with a Healthstone ready and no potion after a pause: a plain press is the stone and
+-- nothing else, a right-click is a potion and nothing else.
+-- NO /castsequence, here or with the pause. "The stone, then a potion on the next press" spends both
+-- within a second when the button is spammed, as a button pressed in a panic is (the user, 2026-11-22):
+-- a castsequence moves on when the stone's cast succeeds, however soon the next press comes.
+local function StoneBody(stone, pots)
+    if #pots == 0 then return "#showtooltip\n" .. UseLine(stone.id) end
+    local body = { "#showtooltip", ("/use [nobtn:2] item:%d"):format(tonumber(stone.id)) }
+    for _, c in ipairs(pots) do
+        body[#body + 1] = ("/use [btn:2] item:%d"):format(tonumber(c.id))
+    end
+    return table.concat(body, "\n")
+end
+
+-- ---------------------------------------------------------------------------
+-- The potion after a pause: telling a spammed button from one pressed again
+-- ---------------------------------------------------------------------------
+-- A macro can't change in combat and a secure snippet has no GetTime. The secure state driver has a beat:
+-- it resolves every 0.2 s, and its handler runs only when the value changed. So a driver whose value is
+-- always 1, with a handler that sets the state back to 0, ticks for as long as it is registered.
+-- The macro clicks four hidden secure buttons and their wraps decide which one may act:
+--   a press in a fight     uses the stone, and starts the count again;
+--   the count runs out     the clock stops by itself;
+--   the press after that   cancels the stone and opens the potions, for the rest of the fight;
+--   the fight's end        back to the stone.
+-- The driver also resolves early on a modifier press, a target change and a few other events, so the
+-- pause can come out shorter than set: three such events a second take a tenth off it, ten take half.
+-- A press cannot shorten it, as each one starts it again.
+-- The restricted environment refuses the word "function" and curly braces, in comments too.
+local STONE_BUTTON, POT_BUTTON, POT_BUTTONS = "AutoFeedStone", "AutoFeedPot", 3
+local TICK_SECONDS = 0.2    -- SecureStateDriver.lua, unless somebody set its "updatetime"
+
+local ON_STONE = [[
+    control:SetAttribute("presses", (control:GetAttribute("presses") or 0) + 1)
+    local pause = control:GetAttribute("pause")
+    if not pause or control:GetAttribute("state-fight") ~= 1 then return end
+    if control:GetAttribute("drink") then return false end
+    local quiet = control:GetAttribute("quiet")
+    if quiet and quiet >= pause then
+        control:SetAttribute("drink", true)
+        return false
+    end
+    control:SetAttribute("quiet", 0)
+    RegisterStateDriver(control, "tick", "1")
+]]
+-- "quiet" goes to 0 BEFORE the driver is registered: registering ticks at once, and if that tick reached
+-- the pause it would stop the clock of the press that has just started it, for good.
+
+local ON_POTION = [[
+    if not control:GetAttribute("drink") then return false end
+]]
+
+local ON_TICK = [[
+    if newstate ~= 1 then return end
+    local pause = self:GetAttribute("pause")
+    local quiet = (self:GetAttribute("quiet") or 0) + 1
+    self:SetAttribute("quiet", quiet)
+    self:SetAttribute("state-tick", 0)
+    if not pause or quiet >= pause then UnregisterStateDriver(self, "tick") end
+]]
+
+local ON_FIGHT = [[
+    UnregisterStateDriver(self, "tick")
+    self:SetAttribute("quiet", nil)
+    self:SetAttribute("drink", nil)
+]]
+
+local pauseHeader, stoneButton
+local potButtons = {}
+local armedKey
+
+-- Wildcards, or a keybind with Shift, Ctrl or Alt looks up shift-type1 and finds nothing. useOnKeyDown
+-- off, or /click, which is always a release, is ignored when action buttons act on key down.
+local function PauseButton(name, onPress)
+    local b = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate")
+    b:SetAttribute("*type*", "item")
+    b:SetAttribute("useOnKeyDown", false)
+    SecureHandlerWrapScript(b, "OnClick", pauseHeader, onPress)
+    return b
+end
+
+-- The beats in a pause of that many seconds. Two more than the arithmetic: registering gives one at once
+-- and the next one can be due any moment.
+local function PauseTicks(seconds)
+    local driver = SecureStateDriverManager
+    local every = tonumber(driver and driver:GetAttribute("updatetime")) or TICK_SECONDS
+    if every <= 0 then every = TICK_SECONDS end
+    return math.ceil(seconds / every - 0.001) + 2
+end
+
+-- Point the buttons at `arm` ({ stone, seconds, pots }), or switch them off with nil. Out of combat only.
+-- Nothing is created until a macro needs it, and switched off no driver is left registered.
+local function ArmPause(arm)
+    if InCombatLockdown() or not (arm or pauseHeader) then return end
+    local key = arm and (arm.stone .. "/" .. arm.seconds .. "/" .. table.concat(arm.pots, ",")) or ""
+    if key == armedKey then return end
+
+    if not pauseHeader then
+        pauseHeader = CreateFrame("Frame", "AutoFeedPause", UIParent, "SecureHandlerStateTemplate")
+        pauseHeader:SetAttribute("_onstate-tick", ON_TICK)
+        pauseHeader:SetAttribute("_onstate-fight", ON_FIGHT)
+        stoneButton = PauseButton(STONE_BUTTON, ON_STONE)
+        for i = 1, POT_BUTTONS do potButtons[i] = PauseButton(POT_BUTTON .. i, ON_POTION) end
+    end
+
+    UnregisterStateDriver(pauseHeader, "tick")
+    pauseHeader:SetAttribute("quiet", nil)
+    pauseHeader:SetAttribute("drink", nil)
+    pauseHeader:SetAttribute("pause", arm and PauseTicks(arm.seconds) or nil)
+    stoneButton:SetAttribute("*item*", arm and ("item:%d"):format(arm.stone) or nil)
+    for i = 1, POT_BUTTONS do
+        local id = arm and arm.pots[i]
+        potButtons[i]:SetAttribute("*item*", id and ("item:%d"):format(id) or nil)
+    end
+    if arm then
+        RegisterStateDriver(pauseHeader, "fight", "[combat] 1; 0")
+    else
+        UnregisterStateDriver(pauseHeader, "fight")
+    end
+    armedKey = key
+end
+
+-- How often the stone's button has been pressed: out of combat that is how we see a button still hammered.
+local function StonePresses()
+    return pauseHeader and pauseHeader:GetAttribute("presses") or 0
+end
+
+-- The macro outlives a /reload and the buttons it clicks don't. They are rebuilt as the addon loads,
+-- which is before lockdown returns on a /reload in combat, from what they last pointed at. Saved data,
+-- so every ID is checked.
+local function RestorePause()
+    local saved = type(AutoFeedCharDB) == "table" and AutoFeedCharDB.armed
+    if type(saved) ~= "table" or type(saved.pots) ~= "table" then return end
+    local stone = tonumber(saved.stone)
+    if not (stone and HEALTHSTONE[stone]) then return end
+    local arm = { stone = stone, seconds = AF.PauseSeconds(saved.seconds), pots = {} }
+    for i = 1, POT_BUTTONS do
+        local id = tonumber(saved.pots[i])
+        if id and id > 0 and id < 2 ^ 31 and id % 1 == 0 then arm.pots[#arm.pots + 1] = id end
+    end
+    if #arm.pots > 0 then ArmPause(arm) end
+end
+
+-- The healing macro with the potion after a pause: the buttons for a plain press, and still a potion at
+-- once on right-click. The icon is named, as a /click gives #showtooltip nothing to show.
+local function PauseBody(stone, pots)
+    local body = { ("#showtooltip item:%d"):format(tonumber(stone.id)),
+        "/click [nobtn:2] " .. STONE_BUTTON }
+    for i in ipairs(pots) do
+        body[#body + 1] = "/click [nobtn:2] " .. POT_BUTTON .. i
+    end
+    for _, c in ipairs(pots) do
+        body[#body + 1] = ("/use [btn:2] item:%d"):format(tonumber(c.id))
+    end
+    return table.concat(body, "\n")
 end
 
 -- How much each consumable would be missed, so BagWarden can offer the cheap stacks first and the
@@ -665,6 +873,8 @@ local function BuildTiers(lists, protect, foundScrolls, hasMana)
             Rank(c.id, protect[c.id] and "useful" or "spare")
         end
     end
+    -- never spare: for anyone but a warlock a Healthstone is not replaced for free
+    for _, s in ipairs(lists.stones) do Rank(s.id, "useful") end
     for _, s in pairs(foundScrolls or {}) do Rank(s.id, "useful") end
     return tiers
 end
@@ -730,15 +940,23 @@ local function BuildPlan(db, lists, hasMana)
 
     -- The "last" lists only when the ordinary ones are empty: a fish you can cook into better food
     -- is eaten raw only when there is nothing else, and then the macro still has something to eat.
+    --
+    -- Levelling, buff food is food too, after plain food. Saving it for raids is a max-level idea:
+    -- Forever gives Well Fed to ordinary food, and with a bag of Longjaw Mud Snapper (level 5) the
+    -- macro said there was no food at all once the buff was up (the owner, 2026-11-23). At max level
+    -- it stays saved. It goes before a fish you can cook, which is eaten only when nothing else is.
+    local leveling = Leveling()
     local food = wantBuff and buffFood or nil
-    food = food or Pick(lists.foods, "health") or Pick(lists.foodsLast, "health")
+    food = food or Pick(lists.foods, "health") or (leveling and buffFood or nil)
+        or Pick(lists.foodsLast, "health")
 
     local drink
     if db.includeDrink and hasMana then
         if wantBuff and not (food and food.buff) then
             drink = buffDrink
         end
-        drink = drink or Pick(lists.drinks, "mana") or Pick(lists.drinksLast, "mana")
+        drink = drink or Pick(lists.drinks, "mana") or (leveling and buffDrink or nil)
+            or Pick(lists.drinksLast, "mana")
     end
     plan.forWellFed = wantBuff and ((food and food.buff) or (drink and drink.buff)) or false
 
@@ -793,6 +1011,25 @@ local function BuildPlan(db, lists, hasMana)
     if db.includeHealPot then
         plan.picks.heal = Fallbacks("healMacroName", lists.healPots, "health", 3,
             "your healing-potion macro uses this", "no healing potion in bags")
+        local stone = db.healthstoneFirst and PickTop(lists.stones, "health", 1)[1]
+        if stone then
+            local wait = StoneWait(stone.id)
+            plan.picks.stone, plan.stoneWait = stone, wait
+            protect[stone.id] = "your healing-potion macro uses this first"
+            -- Only a stone that is ready goes first: one on cooldown would hold the potions back.
+            if wait == 0 or #lists.healPots == 0 then
+                local pots = PickTop(lists.healPots, "health", POT_BUTTONS)
+                if db.potionAfterPause and #pots > 0 then
+                    local ids = {}
+                    for i, c in ipairs(pots) do ids[i] = c.id end
+                    plan.arm = { stone = stone.id, seconds = AF.PauseSeconds(db.pauseSeconds), pots = ids }
+                    plan.bodies.healMacroName = PauseBody(stone, pots)
+                else
+                    plan.bodies.healMacroName = StoneBody(stone, pots)
+                end
+                plan.stoneFirst = true
+            end
+        end
     end
     if db.includeManaPot and hasMana then
         plan.picks.mana = Fallbacks("manaMacroName", lists.manaPots, "mana", 3,
@@ -825,23 +1062,34 @@ local function BuildPlan(db, lists, hasMana)
     return plan
 end
 
--- A body only AutoFeed writes: "#showtooltip", then /use lines with a plain item ID, or one of
--- our own /run print notes. Used to recognise our macros from before we recorded them.
+-- A body only AutoFeed writes: "#showtooltip", then /use lines with a plain item ID, the Healthstone
+-- lines of StoneBody, or one of our own /run print notes. Or PauseBody's: "#showtooltip item:ID" and
+-- clicks on our own buttons - that first line on its own is anybody's. Used to recognise our macros from
+-- before we recorded them.
+local function IsStoneLine(line)
+    return (line:match("^/use %[nobtn:2%] item:%d+$") or line:match("^/use %[btn:2%] item:%d+$")) ~= nil
+end
+
 local function LooksLikeOurs(body)
     if not body or body == "" then return false end
-    local lines, first = 0, true
+    local lines, first, named, clicks = 0, true, false, false
     for line in body:gmatch("[^\n]+") do
         lines = lines + 1
         if first then
-            if line ~= "#showtooltip" then return false end
+            named = line:match("^#showtooltip item:%d+$") ~= nil
+            if line ~= "#showtooltip" and not named then return false end
             first = false
+        elseif line == "/click [nobtn:2] " .. STONE_BUTTON then
+            clicks = true
         elseif not (line:match("^/use item:%d+$")
+            or line:match("^/click %[nobtn:2%] " .. POT_BUTTON .. "[1-3]$")
             or line:match("^/use %[@player%] item:%d+$")
+            or IsStoneLine(line)
             or line:match('^/run print%("|cff66ccffAutoFeed|r: [^"]*"%)$')) then
             return false
         end
     end
-    return lines > 0
+    return lines > 0 and (clicks or not named)
 end
 
 -- Only ever edit a macro AutoFeed made. Installs from before we recorded that adopt a macro whose
@@ -894,6 +1142,66 @@ AF.MACROS = {
     { key = "scroll", slot = "scrollMacroName", short = "Scroll",   need = "always", toggle = "includeScrolls" },
     { key = "bandage", slot = "bandageMacroName", short = "Bandage", need = "always", toggle = "includeBandage" },
 }
+
+-- ---------------------------------------------------------------------------
+-- Macro names on the action bars
+-- ---------------------------------------------------------------------------
+-- "can you add a option to hide the macro text?" (a player on CurseForge, 2026-11-27). Blizzard's action
+-- buttons write a macro's name under the icon, and set only its text, on every update (ActionButton.lua,
+-- ActionBarActionButtonMixin:Update) - never its alpha. So with the setting on, the name is faded out
+-- on the buttons that hold one of AutoFeed's own macros, nobody else's, and a name we faded is given
+-- back the moment its button holds something else or the setting goes off. Blizzard's bars only: bar
+-- addons draw their own buttons. Never in combat; a page that turns in a fight is put right after it.
+local fadedNames = setmetatable({}, { __mode = "k" })   -- [the button's Name fontstring] = true
+
+function AF:ApplyMacroNames()
+    if InCombatLockdown() then
+        AF.namesPending = true
+        return
+    end
+    AF.namesPending = nil
+    local frames = ActionBarButtonEventsFrame and ActionBarButtonEventsFrame.frames
+    if type(frames) ~= "table" then return end
+    local hide = AF.db and AF.db.hideMacroNames
+    local ours = {}
+    if hide then
+        local owned = AF.char and AF.char.owned or {}
+        for _, def in ipairs(AF.MACROS) do
+            local name = AF.db[def.slot]
+            if name and owned[name] then ours[name] = true end
+        end
+    end
+    for _, button in pairs(frames) do
+        local label = type(button) == "table" and button.Name
+        if type(label) == "table" and label.SetAlpha then
+            local slot, mine = button.action, false
+            if hide and type(slot) == "number" and GetActionInfo(slot) == "macro" then
+                -- the name itself, as the button writes it: GetActionInfo's id for a macro is not
+                -- always the macro's index
+                local text = C_ActionBar and C_ActionBar.GetActionText and C_ActionBar.GetActionText(slot)
+                mine = text ~= nil and ours[text] == true
+            end
+            if mine then
+                label:SetAlpha(0)
+                fadedNames[label] = true
+            elseif fadedNames[label] then
+                label:SetAlpha(1)
+                fadedNames[label] = nil
+            end
+        end
+    end
+end
+
+-- Action bars change in bursts (a page turn fires an event per slot): one look after the burst.
+-- Costs nothing while the setting is off and nothing is faded.
+function AF:QueueMacroNames()
+    if not (AF.db and (AF.db.hideMacroNames or next(fadedNames))) or AF.namesQueued then return end
+    AF.namesQueued = true
+    C_Timer.After(0.2, function()
+        AF.namesQueued = nil
+        AF:ApplyMacroNames()
+    end)
+end
 
 -- Create every macro that applies to this class, in one go (for a "Create all" button).
 local function CombatBlocked()
@@ -968,6 +1276,43 @@ function AF:UpdateMacro()
     local hasMana = (UnitPowerMax("player", 0) or 0) > 0
     local plan = BuildPlan(self.db, lists, hasMana)
 
+    -- The stone was just used: the macro stays on it for a moment, or whoever is still hammering the
+    -- button drinks a potion the instant it turns back into potions (out of combat that was 0.4 s later,
+    -- after a fight at once). With the pause that moment is the pause, and a press seen during it starts
+    -- it again, as in a fight. A fight that starts meanwhile keeps the stone's macro, as it must.
+    if plan.stoneFirst then
+        self.stoneFirst, self.holdUntil = true, nil
+    elseif self.stoneFirst and not self.db.healthstoneFirst then
+        self.stoneFirst, self.holdUntil = nil, nil   -- switched off: at once
+    elseif self.stoneFirst then
+        local now = GetTime()
+        local presses = StonePresses()
+        if not self.holdUntil or presses ~= self.holdPresses then
+            self.holdPresses = presses
+            self.holdUntil = now + (self.char.armed and AF.PauseSeconds(self.char.armed.seconds) or STONE_HOLD)
+        end
+        if now < self.holdUntil then
+            plan.bodies.healMacroName = nil       -- no body: the macro keeps the one it has
+            if not self.holdTimer then
+                self.holdTimer = C_Timer.NewTimer(self.holdUntil - now + 0.1, function()
+                    AF.holdTimer = nil
+                    AF:UpdateMacro()
+                end)
+            end
+        else
+            self.stoneFirst, self.holdUntil = nil, nil
+        end
+    end
+
+    -- The buttons follow the body: only when the healing macro gets one, so a macro kept during the hold,
+    -- or no longer managed, still has the buttons it clicks.
+    if plan.bodies.healMacroName then
+        local arm = plan.arm
+        if arm and (GetMacroIndexByName(self.db.healMacroName) or 0) == 0 then arm = nil end
+        ArmPause(arm)
+        self.char.armed = arm
+    end
+
     -- The only place a macro is written. WriteMacro skips any macro AutoFeed didn't create.
     for _, m in ipairs(AF.MACROS) do
         local body = plan.bodies[m.slot]
@@ -977,6 +1322,14 @@ function AF:UpdateMacro()
     self.forWellFed = plan.forWellFed
     self.lastFood, self.lastDrink = plan.picks.food, plan.picks.drink
     self.lastHealPot, self.lastManaPot = plan.picks.heal, plan.picks.mana
+    self.lastStone, self.stoneReady = plan.picks.stone, plan.stoneWait == 0
+    -- a stone on cooldown moves to the front when the cooldown is over
+    if plan.stoneWait and plan.stoneWait > 0 and not self.stoneTimer then
+        self.stoneTimer = C_Timer.NewTimer(plan.stoneWait + 0.5, function()
+            AF.stoneTimer = nil
+            AF:UpdateMacro()
+        end)
+    end
     self.lastBandage = plan.picks.bandage
     if plan.scrollKnown then self.lastScroll = plan.picks.scroll end  -- else keep what we last knew
     self.protected = plan.protect
@@ -1186,6 +1539,10 @@ SlashCmdList.AUTOFEED = function(msg)
         print("|cff66ccffAutoFeed|r Well Fed: " .. AF:WellFedState()
             .. (unreadable and "  |cff999999(some of your buffs are hidden from addons)|r" or ""))
         print("|cff66ccffAutoFeed|r heal pot: " .. lbl(AF.lastHealPot)
+            .. (AF.lastStone and (not AF.stoneReady and " (Healthstone on cooldown)"
+                or not AF.db.potionAfterPause and " (Healthstone first, potion on right-click)"
+                or (" (Healthstone first, potion after a %d sec pause)"):format(
+                    AF.PauseSeconds(AF.db.pauseSeconds))) or "")
             .. "  |  mana pot: " .. lbl(AF.lastManaPot))
         print("|cff66ccffAutoFeed|r next scroll: "
             .. (AF.lastScroll and AF.lastScroll.name or "none (fully buffed or no scrolls)")
@@ -1225,15 +1582,26 @@ end
 -- Events
 -- ---------------------------------------------------------------------------
 local f = CreateFrame("Frame")
+f:RegisterEvent("ADDON_LOADED")
 f:RegisterEvent("PLAYER_LOGIN")
 f:RegisterEvent("BAG_UPDATE_DELAYED")
 f:RegisterEvent("PLAYER_LEVEL_UP")
 -- a cooking recipe learned at a trainer changes no bag, and turns a fish from food into a material
 f:RegisterEvent("NEW_RECIPE_LEARNED")
 f:RegisterEvent("PLAYER_REGEN_ENABLED")
+-- a trinket on the Healthstone's cooldown changes no bag
+f:RegisterEvent("BAG_UPDATE_COOLDOWN")
 f:RegisterUnitEvent("UNIT_AURA", "player")  -- re-pick the scroll when buffs change
-f:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_LOGIN" then
+-- what can put a macro on a button, or take it off: for "Hide macro names on action bars"
+local BAR_EVENTS = { ACTIONBAR_SLOT_CHANGED = true, ACTIONBAR_PAGE_CHANGED = true, UPDATE_BONUS_ACTIONBAR = true,
+                     UPDATE_MACROS = true, PLAYER_ENTERING_WORLD = true }
+for event in pairs(BAR_EVENTS) do f:RegisterEvent(event) end
+f:SetScript("OnEvent", function(self, event, name)
+    if event == "ADDON_LOADED" then
+        if name ~= ADDON then return end
+        self:UnregisterEvent("ADDON_LOADED")
+        RestorePause()
+    elseif event == "PLAYER_LOGIN" then
         ApplyDefaults()
         -- The minimap button first: the settings page has a "show me in the minimap row" tick that
         -- reads its state from the library, and an unregistered button answers "hidden".
@@ -1245,8 +1613,18 @@ f:SetScript("OnEvent", function(_, event)
         if LIB and LIB.RegisterSelfTest then
             LIB.RegisterSelfTest("AutoFeed", function() return AF:SelfTest() end)
         end
+    elseif BAR_EVENTS[event] then
+        AF:QueueMacroNames()
     elseif event == "PLAYER_REGEN_ENABLED" then
-        if AF.pending then AF:ScheduleUpdate() end
+        AF.holdUntil = nil    -- whatever is left of the hold is counted from the end of the fight
+        if AF.pending or AF.lastStone or AF.stoneFirst then AF:ScheduleUpdate() end
+        if AF.namesPending then AF:ApplyMacroNames() end
+    elseif event == "BAG_UPDATE_COOLDOWN" then
+        -- fires for every cooldown, so only a Healthstone turning ready or not is worth an update
+        if AF.lastStone and not InCombatLockdown()
+            and (StoneWait(AF.lastStone.id) == 0) ~= AF.stoneReady then
+            AF:ScheduleUpdate()
+        end
     elseif event == "UNIT_AURA" then
         -- Aura changes only matter for the scroll cycler and the Well Fed check. Macros can't be
         -- edited in combat, so a change during combat is caught up on when it ends.
