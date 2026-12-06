@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 - **Hide macro names on action bars.** A new setting under Macros hides the name Blizzard's action bars write under AutoFeed's macros; the icon still shows what each one uses. It is off until you turn it on, and your own macros keep their names. Bar addons such as Bartender or ElvUI draw their own buttons and have a setting of their own for this.
 - **Leveling with only buff food in your bags, the food macro still eats.** On WoW: Forever some ordinary food gives Well Fed - Longjaw Mud Snapper, from level 5, does. Once you were Well Fed, AutoFeed saved all of it for raids and the food macro said there was nothing to eat. Now, while you are Well Fed and below max level with "...except while leveling" on, it eats plain food first and your buff food when that is all you have. At max level, "Save buff food for raids" works as before.
